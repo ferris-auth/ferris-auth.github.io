@@ -1,0 +1,45 @@
+name: Analyze the website source
+"on":
+  workflow_call:
+    inputs:
+      source:
+        type: string
+        required: true
+    secrets:
+      SONAR_TOKEN:
+        required: true
+
+permissions: {}
+jobs:
+  scan:
+    if: github.repository_id == '1510327266' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the website source used for this build
+        env:
+          SITE_SHA: ${{ inputs.source }}
+        run: |
+          [[ "$SITE_SHA" =~ ^[a-f0-9]{40}$ ]]
+          git init -q
+          git fetch --no-tags https://github.com/ferris-auth/ferris-auth.git "$SITE_SHA"
+          test "$(git rev-parse FETCH_HEAD)" = "$SITE_SHA"
+          git checkout --detach "$SITE_SHA"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: website-python-coverage
+          path: docs/website/coverage-report
+      - uses: SonarSource/sonarqube-scan-action@a31c9398be7ace6bbfaf30c0bd5d415f843d45e9 # v7.0.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          projectBaseDir: docs/website
+          args: >-
+            "-Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}"
+            "-Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}"
+            -Dsonar.exclusions=dist/**,coverage-report/**,**/*.svg,**/*.png
+            -Dsonar.python.coverage.reportPaths=coverage-report/coverage.xml
+            -Dsonar.coverage.exclusions=**/*.js,**/*.mjs,**/*.html,**/*.css
+            -Dsonar.scm.revision=${{ inputs.source }}
+            -Dsonar.buildString=${{ github.sha }}
+            -Dsonar.qualitygate.wait=false

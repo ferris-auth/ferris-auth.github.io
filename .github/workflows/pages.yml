@@ -10,46 +10,7 @@ permissions: {}
 concurrency: ferris-pages
 jobs:
   build:
-    if: github.repository_id == '1510327266' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 8
-    outputs:
-      changed: ${{ steps.compare.outputs.changed }}
-      source: ${{ steps.source.outputs.sha }}
-    steps:
-      - name: Pin the signed library main and require its successful push CI
-        id: source
-        run: |
-          set -euo pipefail
-          api=https://api.github.com/repos/ferris-auth/ferris-auth
-          sha=$(curl -fsS "$api/commits/main" | jq -er '
-            select(.commit.verification.verified == true) | .sha | select(test("^[a-f0-9]{40}$"))')
-          curl -fsS "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&per_page=1" |
-            jq -e --arg sha "$sha" '.workflow_runs[0] |
-              .repository.id == 1510247397 and .head_repository.id == 1510247397 and
-              .head_sha == $sha and .head_branch == "main" and .event == "push" and
-              .status == "completed" and .conclusion == "success"'
-          git init -q
-          git fetch --depth=1 --no-tags https://github.com/ferris-auth/ferris-auth.git refs/heads/main
-          test "$(git rev-parse FETCH_HEAD)" = "$sha"
-          git checkout --detach "$sha"
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
-      - name: Render approved content and check links
-        working-directory: docs/website
-        run: |
-          python3 -B tools/build.py
-          python3 -B tools/check.py
-      - id: compare
-        run: |
-          changed=true
-          if [ "$GITHUB_EVENT_NAME" = schedule ] &&
-             curl -fsS https://ferris-auth.github.io/release.json | cmp -s - docs/website/dist/release.json
-          then changed=false; fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
-      - if: steps.compare.outputs.changed == 'true'
-        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: docs/website/dist
+    uses: ./.github/workflows/website-build.yml
   deploy:
     needs: build
     if: needs.build.outputs.changed == 'true'
@@ -70,25 +31,8 @@ jobs:
       github.repository_id == '1510327266' && github.ref == 'refs/heads/main' &&
       github.ref_protected && needs.build.outputs.changed == 'true' &&
       vars.SONAR_ORGANIZATION != '' && vars.SONAR_PROJECT_KEY != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Check out the website source used for this build
-        env:
-          SITE_SHA: ${{ needs.build.outputs.source }}
-        run: |
-          [[ "$SITE_SHA" =~ ^[a-f0-9]{40}$ ]]
-          git init -q
-          git fetch --no-tags https://github.com/ferris-auth/ferris-auth.git "$SITE_SHA"
-          test "$(git rev-parse FETCH_HEAD)" = "$SITE_SHA"
-          git checkout --detach "$SITE_SHA"
-      - uses: SonarSource/sonarqube-scan-action@a31c9398be7ace6bbfaf30c0bd5d415f843d45e9 # v7.0.0
-        env:
-          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-        with:
-          projectBaseDir: docs/website
-          args: >-
-            "-Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}"
-            "-Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}"
-            -Dsonar.exclusions=dist/**,**/*.svg,**/*.png
-            -Dsonar.qualitygate.wait=false
+    uses: ./.github/workflows/website-analysis.yml
+    with:
+      source: ${{ needs.build.outputs.source }}
+    secrets:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

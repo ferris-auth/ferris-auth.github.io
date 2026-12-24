@@ -1,0 +1,68 @@
+name: Render and test the website
+"on":
+  workflow_call:
+    outputs:
+      changed:
+        value: ${{ jobs.build.outputs.changed }}
+      source:
+        value: ${{ jobs.build.outputs.source }}
+
+permissions: {}
+jobs:
+  build:
+    if: github.repository_id == '1510327266' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      changed: ${{ steps.compare.outputs.changed }}
+      source: ${{ steps.source.outputs.sha }}
+    steps:
+      - name: Pin the signed library main and require its successful push CI
+        id: source
+        run: |
+          set -euo pipefail
+          api=https://api.github.com/repos/ferris-auth/ferris-auth
+          sha=$(curl -fsS "$api/commits/main" | jq -er '
+            select(.commit.verification.verified == true) | .sha | select(test("^[a-f0-9]{40}$"))')
+          curl -fsS "$api/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&per_page=1" |
+            jq -e --arg sha "$sha" '.workflow_runs[0] |
+              .repository.id == 1510247397 and .head_repository.id == 1510247397 and
+              .head_sha == $sha and .head_branch == "main" and .event == "push" and
+              .status == "completed" and .conclusion == "success"'
+          git init -q
+          git fetch --depth=1 --no-tags https://github.com/ferris-auth/ferris-auth.git refs/heads/main
+          test "$(git rev-parse FETCH_HEAD)" = "$sha"
+          git checkout --detach "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: Render approved content and check links
+        working-directory: docs/website
+        run: |
+          python3 -m venv "$RUNNER_TEMP/coverage-venv"
+          py="$RUNNER_TEMP/coverage-venv/bin/python"
+          echo 'coverage @ https://files.pythonhosted.org/packages/0d/4a/331fe2caf6799d591109bb9c08083080f6de90a823695d412a935622abb2/coverage-7.13.4-py3-none-any.whl --hash=sha256:1af1641e57cf7ba1bd67d677c9abdbcd6cc2ab7da3bca7fa1e2b7e50e65f2ad0' > "$RUNNER_TEMP/coverage.txt"
+          "$py" -m pip install --no-deps --only-binary=:all: --require-hashes -r "$RUNNER_TEMP/coverage.txt"
+          export COVERAGE_FILE="$RUNNER_TEMP/website.coverage"
+          export COVERAGE_RCFILE="$RUNNER_TEMP/website.coveragerc"
+          printf '[run]\nbranch = true\nsource = tools\nrelative_files = true\n' > "$COVERAGE_RCFILE"
+          "$py" -B -m coverage run -p tools/build.py
+          "$py" -B -m coverage run -p tools/check.py
+          "$py" -B -m coverage combine
+          "$py" -B -m coverage xml -o "$RUNNER_TEMP/coverage.xml"
+      - id: compare
+        run: |
+          changed=true
+          if [ "$GITHUB_EVENT_NAME" = schedule ] &&
+             curl -fsS https://ferris-auth.github.io/release.json | cmp -s - docs/website/dist/release.json
+          then changed=false; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - if: steps.compare.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: docs/website/dist
+      - if: steps.compare.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: website-python-coverage
+          path: ${{ runner.temp }}/coverage.xml
+          if-no-files-found: error
+          retention-days: 14
